@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   actionlint:
-    uses: kitsuyui/gh-actions-workflows/.github/workflows/actionlint.yml@13bcb6950cf9b54297b7e8f88823dcd2c45426b2 # main
+    uses: kitsuyui/gh-actions-workflows/.github/workflows/actionlint.yml@663cbe8d88b7f33c435d89c46f5bb669585a6662 # main
   test:
     runs-on: ubuntu-latest
     strategy:
