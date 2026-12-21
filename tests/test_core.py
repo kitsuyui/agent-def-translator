@@ -1889,8 +1889,10 @@ def test_write_artifacts_batch_replace_failure_restores_original_outputs(
     assert sorted(path.suffix for path in tmp_path.iterdir()) == [".sh", ".sh"]
 
 
-def test_write_artifacts_batch_ignores_backup_cleanup_failure(
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_backup_cleanup_never_rolls_back_committed_outputs(
     tmp_path: Path,
+    interrupted: bool,
 ) -> None:
     import unittest.mock
 
@@ -1900,26 +1902,40 @@ def test_write_artifacts_batch_ignores_backup_cleanup_failure(
         _write_artifacts_batch,
     )
 
-    artifact = GeneratedArtifact(
-        target=Target.CLAUDE,
-        source_path=tmp_path / "src.toml",
-        output_path=tmp_path / "out.sh",
-        content=b"#!/bin/sh\necho new\n",
-        mode=0o755,
-    )
-    artifact.output_path.write_bytes(b"#!/bin/sh\necho old\n")
+    artifacts = [
+        GeneratedArtifact(
+            target=Target.CLAUDE,
+            source_path=tmp_path / "src.toml",
+            output_path=tmp_path / name,
+            content=b"new",
+            mode=0o755,
+        )
+        for name in ("first.sh", "second.sh")
+    ]
+    for artifact in artifacts:
+        artifact.output_path.write_bytes(b"old")
     original_unlink = Path.unlink
+    backups: list[Path] = []
 
-    def fail_backup_unlink(self: Path, *, missing_ok: bool = False) -> None:
+    def fail_second_cleanup(self: Path, *, missing_ok: bool = False) -> None:
         if self.suffix == ".bak":
-            raise OSError("permission denied")
+            backups.append(self)
+            if len(backups) == 2:
+                if interrupted:
+                    raise KeyboardInterrupt
+                raise PermissionError
         original_unlink(self, missing_ok=missing_ok)
 
-    with unittest.mock.patch.object(Path, "unlink", fail_backup_unlink):
-        _write_artifacts_batch([artifact])
+    with unittest.mock.patch.object(Path, "unlink", fail_second_cleanup):
+        if interrupted:
+            with pytest.raises(KeyboardInterrupt):
+                _write_artifacts_batch(artifacts)
+        else:
+            _write_artifacts_batch(artifacts)
 
-    assert artifact.output_path.read_bytes() == b"#!/bin/sh\necho new\n"
-    assert len(list(tmp_path.glob("*.bak"))) == 1
+    assert [a.output_path.read_bytes() for a in artifacts] == [b"new", b"new"]
+    assert not backups[0].exists()
+    assert backups[1].read_bytes() == b"old"
 
 
 def test_yaml_key_safe_and_unsafe() -> None:
