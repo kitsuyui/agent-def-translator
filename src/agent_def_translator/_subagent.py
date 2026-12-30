@@ -11,9 +11,11 @@ from agent_def_translator._common import (
     GeneratedArtifact,
     Target,
     _artifact_has_drift,
+    _check_generated_artifact_count,
     _load_schema_version,
     _load_target_configs,
     _load_toml,
+    _output_dir_read_lock,
     _resolve_relative_path,
     _write_artifacts_batch,
     _write_toml_table,
@@ -134,6 +136,10 @@ def generate(
                 content=content,
             )
             artifacts.append(artifact)
+            _check_generated_artifact_count(
+                len(artifacts),
+                definitions_dir=definitions_dir,
+            )
     if write:
         _write_artifacts_batch(artifacts, output_dir=output_dir)
     return artifacts
@@ -151,11 +157,12 @@ def check_drift(
         targets=targets,
         write=False,
     )
-    return [
-        artifact.output_path
-        for artifact in artifacts
-        if _artifact_has_drift(artifact)
-    ]
+    with _output_dir_read_lock(output_dir):
+        return [
+            artifact.output_path
+            for artifact in artifacts
+            if _artifact_has_drift(artifact)
+        ]
 
 
 def output_path(output_dir: Path, name: str, target: Target | str) -> Path:

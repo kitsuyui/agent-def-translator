@@ -4,7 +4,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SOURCE_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
-WORK_ROOT="${E2E_MODEL_LIVE_WORK_ROOT:-${SOURCE_ROOT}/.tmp/e2e-model-live}"
+WORK_PARENT="${E2E_MODEL_LIVE_WORK_ROOT:-${SOURCE_ROOT}/.tmp}"
 
 CLAUDE_MODEL="${ADT_E2E_CLAUDE_MODEL:-haiku}"
 CODEX_MODEL="${ADT_E2E_CODEX_MODEL:-gpt-5.4-mini}"
@@ -25,7 +25,7 @@ Environment:
   ADT_E2E_CLAUDE_MODEL    Claude model alias/name to use (default: haiku)
   ADT_E2E_CODEX_MODEL     Codex model name to use (default: gpt-5.4-mini)
   ADT_E2E_COPILOT_MODEL   Copilot model name to use (default: gpt-5.4-mini)
-  E2E_MODEL_LIVE_WORK_ROOT  Override the disposable work directory
+  E2E_MODEL_LIVE_WORK_ROOT  Parent directory for temporary workspaces
 USAGE
 }
 
@@ -74,15 +74,10 @@ done
 
 cd "${SOURCE_ROOT}"
 
-cleanup_work_root() {
-  local exit_status=$?
-  rm -rf "${WORK_ROOT}"
-  return "${exit_status}"
-}
+mkdir -p -- "${WORK_PARENT}"
+WORK_ROOT="$(mktemp -d "${WORK_PARENT}/e2e-model-live.XXXXXX")"
+trap 'rm -rf -- "${WORK_ROOT}"' EXIT
 
-trap cleanup_work_root EXIT
-
-rm -rf "${WORK_ROOT}"
 mkdir -p "${WORK_ROOT}/definitions/agents"
 mkdir -p "${WORK_ROOT}/definitions/skills/adt-live-skill/references"
 mkdir -p "${WORK_ROOT}/definitions/mcp"

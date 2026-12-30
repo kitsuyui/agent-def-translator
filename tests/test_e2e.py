@@ -1,6 +1,7 @@
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -17,9 +18,10 @@ def run_script(*args: str) -> None:
 
 
 @pytest.mark.e2e
-def test_e2e_smoke() -> None:
+def test_e2e_smoke(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("E2E_WORK_ROOT", str(tmp_path))
     run_script("bash", "scripts/e2e-smoke.sh")
-    assert not (PROJECT_ROOT / ".tmp" / "e2e-smoke").exists()
+    assert not list(tmp_path.iterdir())
 
 
 @pytest.mark.parametrize(
@@ -40,6 +42,9 @@ def test_e2e_scripts_clean_work_root_after_failure(
     fake_uv.write_text("#!/usr/bin/env sh\nexit 1\n", encoding="utf-8")
     fake_uv.chmod(0o755)
     work_root = tmp_path / "work-root"
+    work_root.mkdir()
+    sentinel = work_root / "keep.txt"
+    sentinel.write_text("keep", encoding="utf-8")
     environment = os.environ | {
         "PATH": f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}",
         work_root_environment: str(work_root),
@@ -55,7 +60,8 @@ def test_e2e_scripts_clean_work_root_after_failure(
     )
 
     assert result.returncode != 0
-    assert not work_root.exists()
+    assert list(work_root.iterdir()) == [sentinel]
+    assert sentinel.read_text(encoding="utf-8") == "keep"
 
 
 @pytest.mark.e2e
@@ -80,7 +86,9 @@ def test_build_without_git_metadata_fails_before_publish(
     assert uv is not None
 
     result = subprocess.run(  # noqa: S603
-        (uv, "build"),
+        # Use the locked build backend so a dependency download failure
+        # cannot masquerade as missing version metadata.
+        (uv, "build", "--no-build-isolation", "--python", sys.executable),
         cwd=repo_copy,
         check=False,
         capture_output=True,
@@ -88,7 +96,10 @@ def test_build_without_git_metadata_fails_before_publish(
     )
 
     assert result.returncode != 0
-    assert "unable to detect version" in result.stderr
+    assert "LookupError" in result.stderr
+    assert "version" in result.stderr.lower()
+    assert not list((repo_copy / "dist").glob("*.whl"))
+    assert not list((repo_copy / "dist").glob("*.tar.gz"))
     assert "fallback_version" not in (repo_copy / "pyproject.toml").read_text(
         encoding="utf-8",
     )

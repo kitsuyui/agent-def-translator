@@ -1644,6 +1644,71 @@ def test_validate_plugin_definitions_rejects_multiple_codex_plugins(
         validate_plugin_definitions(definitions_dir)
 
 
+def test_generate_rejects_too_many_artifacts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(common, "MAX_BUNDLE_FILE_COUNT", 2)
+    write_sample(tmp_path)
+    # Three targets (claude/codex/copilot) exceed the patched limit of 2.
+    with pytest.raises(DefinitionError, match="exceeds limit"):
+        generate(
+            definitions_dir=tmp_path / "agents",
+            output_dir=tmp_path / "out",
+        )
+
+
+def test_generate_mcp_configs_rejects_too_many_artifacts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(common, "MAX_BUNDLE_FILE_COUNT", 2)
+    write_mcp_sample(tmp_path)
+    with pytest.raises(DefinitionError, match="exceeds limit"):
+        generate_mcp_configs(
+            definitions_dir=tmp_path / "mcp",
+            output_dir=tmp_path / "out",
+        )
+
+
+def test_generate_skills_rejects_too_many_artifacts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(common, "MAX_BUNDLE_FILE_COUNT", 2)
+    write_skill_sample(tmp_path)
+    with pytest.raises(DefinitionError, match="exceeds limit"):
+        generate_skills(
+            definitions_dir=tmp_path / "skills",
+            output_dir=tmp_path / "out",
+        )
+
+
+def test_generate_plugins_rejects_too_many_artifacts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    write_sample(tmp_path)
+    write_skill_sample(tmp_path)
+    write_mcp_sample(tmp_path)
+    write_plugin_sample(tmp_path)
+    output_dir = tmp_path / "generated"
+    generate(definitions_dir=tmp_path / "agents", output_dir=output_dir)
+    generate_skills(definitions_dir=tmp_path / "skills", output_dir=output_dir)
+    generate_mcp_configs(
+        definitions_dir=tmp_path / "mcp",
+        output_dir=output_dir,
+    )
+
+    # The plugin bundle produces 35 artifacts; with limit=2 it should reject.
+    monkeypatch.setattr(common, "MAX_BUNDLE_FILE_COUNT", 2)
+    with pytest.raises(DefinitionError, match="exceeds limit"):
+        generate_plugins(
+            definitions_dir=tmp_path / "plugins",
+            output_dir=output_dir,
+        )
+
+
 def test_skill_bundle_rejects_too_many_files(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1887,6 +1952,55 @@ def test_write_artifacts_batch_replace_failure_restores_original_outputs(
         "#!/bin/sh\necho old-1\n"
     )
     assert sorted(path.suffix for path in tmp_path.iterdir()) == [".sh", ".sh"]
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_backup_cleanup_never_rolls_back_committed_outputs(
+    tmp_path: Path,
+    interrupted: bool,
+) -> None:
+    import unittest.mock
+
+    from agent_def_translator._common import (
+        GeneratedArtifact,
+        Target,
+        _write_artifacts_batch,
+    )
+
+    artifacts = [
+        GeneratedArtifact(
+            target=Target.CLAUDE,
+            source_path=tmp_path / "src.toml",
+            output_path=tmp_path / name,
+            content=b"new",
+            mode=0o755,
+        )
+        for name in ("first.sh", "second.sh")
+    ]
+    for artifact in artifacts:
+        artifact.output_path.write_bytes(b"old")
+    original_unlink = Path.unlink
+    backups: list[Path] = []
+
+    def fail_second_cleanup(self: Path, *, missing_ok: bool = False) -> None:
+        if self.suffix == ".bak":
+            backups.append(self)
+            if len(backups) == 2:
+                if interrupted:
+                    raise KeyboardInterrupt
+                raise PermissionError
+        original_unlink(self, missing_ok=missing_ok)
+
+    with unittest.mock.patch.object(Path, "unlink", fail_second_cleanup):
+        if interrupted:
+            with pytest.raises(KeyboardInterrupt):
+                _write_artifacts_batch(artifacts)
+        else:
+            _write_artifacts_batch(artifacts)
+
+    assert [a.output_path.read_bytes() for a in artifacts] == [b"new", b"new"]
+    assert not backups[0].exists()
+    assert backups[1].read_bytes() == b"old"
 
 
 def test_yaml_key_safe_and_unsafe() -> None:
@@ -2214,6 +2328,58 @@ def test_write_artifacts_batch_concurrent_writers_serialize(
         ["start:A", "end:A", "start:B", "end:B"],
         ["start:B", "end:B", "start:A", "end:A"],
     ]
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="flock-based lock is POSIX only",
+)
+def test_output_dir_read_lock_waits_for_in_flight_writer(
+    tmp_path: Path,
+) -> None:
+    """A drift check's read lock blocks until a concurrent writer finishes.
+
+    This is what makes drift checks observe the output tree only before a
+    write starts or after it has fully landed, never a partially updated
+    mix of old and new files.
+    """
+    import multiprocessing
+
+    output_dir = tmp_path / "out"
+    output_dir.mkdir()
+    log_file = tmp_path / "log.txt"
+
+    def hold_write_lock_and_log(
+        output_dir_str: str,
+        log_path_str: str,
+    ) -> None:
+        from agent_def_translator._common import _output_dir_write_lock
+
+        with _output_dir_write_lock(Path(output_dir_str)):
+            with Path(log_path_str).open("a") as f:
+                f.write("write:start\n")
+            time.sleep(0.1)
+            with Path(log_path_str).open("a") as f:
+                f.write("write:end\n")
+
+    ctx = multiprocessing.get_context("fork")
+    writer = ctx.Process(
+        target=hold_write_lock_and_log,
+        args=(str(output_dir), str(log_file)),
+    )
+    writer.start()
+    time.sleep(0.02)
+
+    from agent_def_translator._common import _output_dir_read_lock
+
+    with _output_dir_read_lock(output_dir), log_file.open("a") as f:
+        f.write("read:acquired\n")
+
+    writer.join(timeout=5)
+    assert writer.exitcode == 0
+
+    lines = log_file.read_text().splitlines()
+    assert lines == ["write:start", "write:end", "read:acquired"]
 
 
 def test_load_definition_defaults_schema_version(tmp_path: Path) -> None:
