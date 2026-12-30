@@ -28,3 +28,16 @@ The generated directories are checked in as small reference artifacts so readers
 can see what the CLI produces without running it locally. Only the Claude target
 is checked in here to keep the example small; the same command without `--target`
 also writes Codex and Copilot projections under `skills/<target>/skills/`.
+
+The other examples can be generated locally. Run these commands from the
+`examples/` directory. The generated files stay under `generated/`.
+
+| Definition directory | Command | Generated paths (relative to `--output-dir`) |
+| --- | --- | --- |
+| `agents/` | `subagent translate --definitions-dir agents --output-dir generated` | `claude/agents/repo-explorer.md`, `codex/agents/repo-explorer.toml`, `copilot/agents/repo-explorer.agent.md` |
+| `mcp/` | `mcp translate --definitions-dir mcp --output-dir generated` | `claude/mcp/openai-docs.json`, `codex/mcp/openai-docs.toml`, `copilot/mcp/openai-docs.json` |
+| `plugin-definitions/` | `plugin translate --definitions-dir plugin-definitions --output-dir generated` | `claude/plugins/hello-bundle/`, `codex/plugins/hello-bundle/`, `copilot/plugins/hello-bundle/` (each with its plugin manifest), and `codex/marketplace.json` |
+
+Before translating the plugin, run the subagent and MCP commands above and
+`skill translate --definitions-dir skill-definitions --output-dir generated`
+so the plugin can collect all three resources from the same directory.
