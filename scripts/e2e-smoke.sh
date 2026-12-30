@@ -4,14 +4,14 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SOURCE_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
-WORK_ROOT="${E2E_WORK_ROOT:-${SOURCE_ROOT}/.tmp/e2e-smoke}"
+WORK_PARENT="${E2E_WORK_ROOT:-${SOURCE_ROOT}/.tmp}"
 LIVE=0
 
 usage() {
   cat <<'USAGE'
 Usage: scripts/e2e-smoke.sh [--live]
 
-Runs a disposable end-to-end smoke test under .tmp/e2e-smoke.
+Runs a disposable smoke test under E2E_WORK_ROOT (default: .tmp).
 
 Default mode:
   - creates a small subagent definition project
@@ -53,7 +53,11 @@ require_marker() {
 }
 
 cd "${SOURCE_ROOT}"
-rm -rf "${WORK_ROOT}"
+
+mkdir -p -- "${WORK_PARENT}"
+WORK_ROOT="$(mktemp -d "${WORK_PARENT}/e2e-smoke.XXXXXX")"
+trap 'rm -rf -- "${WORK_ROOT}"' EXIT
+
 mkdir -p "${WORK_ROOT}/definitions/agents" "${WORK_ROOT}/definitions/prompts"
 mkdir -p "${WORK_ROOT}/definitions/skills"
 mkdir -p "${WORK_ROOT}/definitions/skills/hello/scripts"
