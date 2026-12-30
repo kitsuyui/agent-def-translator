@@ -638,6 +638,28 @@ def test_non_utf8_prompt_append_file_fails(tmp_path: Path) -> None:
         render(definition, Target.CLAUDE)
 
 
+def test_prompt_append_preserves_universal_newlines(tmp_path: Path) -> None:
+    spec = write_sample(tmp_path)
+    prompt = tmp_path / "prompts" / "sample.claude.md"
+    prompt.write_bytes(b"one\r\ntwo\rthree\n")
+    definition = load_definition(spec, root_dir=spec.parent)
+
+    assert "one\ntwo\nthree" in render(definition, Target.CLAUDE)
+
+
+def test_oversized_prompt_append_file_fails(tmp_path: Path) -> None:
+    spec = write_sample(tmp_path)
+    prompt = tmp_path / "prompts" / "sample.claude.md"
+    prompt.write_bytes(b"a" * (common.MAX_BUNDLE_FILE_BYTES + 1))
+    definition = load_definition(spec, root_dir=spec.parent)
+
+    with pytest.raises(
+        DefinitionError,
+        match="prompt_append_file is too large",
+    ):
+        render(definition, Target.CLAUDE)
+
+
 @pytest.mark.parametrize(
     "path_kind",
     ["absolute", "windows_absolute", "parent"],
