@@ -4,6 +4,7 @@ import contextlib
 import ctypes
 import errno
 import json
+import logging
 import os
 import re
 import shutil
@@ -37,6 +38,37 @@ DEPRECATION_REMOVAL_NOTICE = (
 _AT_FDCWD = -100
 _RENAME_EXCHANGE = 0x2
 _libc = ctypes.CDLL(None, use_errno=True)
+_logger = logging.getLogger(__name__)
+
+
+def log_diagnostic_to_stderr(
+    logger: logging.Logger,
+    level: int,
+    message: str,
+) -> None:
+    """Emit a leveled log record that always reaches the current stderr.
+
+    A module-level logger with no handler normally falls back to
+    logging's ``lastResort`` handler, which writes to ``sys.stderr``.
+    That fallback only fires when no handler is attached anywhere in
+    the logger's propagation chain; test runners (pytest) and other
+    callers routinely attach a root handler, which silently swallows
+    the record instead. Binding a handler to the *current* stderr for
+    the duration of this call keeps the diagnostic text contract
+    (byte-for-byte, always on stderr) regardless of ambient logging
+    configuration.
+    """
+    handler = logging.StreamHandler(sys.stderr)
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    logger.addHandler(handler)
+    propagate = logger.propagate
+    logger.propagate = False
+    try:
+        logger.log(level, message)
+    finally:
+        logger.propagate = propagate
+        logger.removeHandler(handler)
+
 
 # `schema_version` is the machine-readable generation marker for canonical
 # definition files. It is optional and defaults to CURRENT_SCHEMA_VERSION so
@@ -156,11 +188,12 @@ def _load_target_configs(
 
     if legacy_used:
         joined = ", ".join(f"[{key}]" for key in legacy_used)
-        print(
-            f"Warning: {path}: legacy top-level target tables ({joined}) are "
-            f"deprecated and {DEPRECATION_REMOVAL_NOTICE}; "
+        log_diagnostic_to_stderr(
+            _logger,
+            logging.WARNING,
+            f"Warning: {path}: legacy top-level target tables "
+            f"({joined}) are deprecated and {DEPRECATION_REMOVAL_NOTICE}; "
             "use [targets.<target>] instead.",
-            file=sys.stderr,
         )
 
     return configs
@@ -202,6 +235,24 @@ def _resolve_relative_path(
         msg = f"{source_path}: {field_name} must stay within {root}"
         raise DefinitionError(msg)
     return resolved
+
+
+def _check_generated_artifact_count(
+    count: int,
+    *,
+    definitions_dir: Path,
+) -> None:
+    """Fail fast once accumulated artifacts exceed the bundle file bound.
+
+    Reuses the same MAX_BUNDLE_FILE_COUNT limit already enforced for bundle
+    directory copies, so an unbounded number of definitions cannot grow
+    in-memory artifact buffering without limit.
+    """
+    if count > MAX_BUNDLE_FILE_COUNT:
+        raise DefinitionError(
+            f"{definitions_dir}: generated artifact count exceeds limit"
+            f" (max {MAX_BUNDLE_FILE_COUNT})",
+        )
 
 
 def _iter_bundle_files(source_root: Path) -> Iterator[Path]:
@@ -502,19 +553,46 @@ def _rollback_artifacts_batch(
             tmp.unlink(missing_ok=True)
 
 
+def _output_dir_lock_path(output_dir: Path) -> Path:
+    output_dir.parent.mkdir(parents=True, exist_ok=True)
+    return output_dir.parent / f".{output_dir.name}.translate.lock"
+
+
 @contextlib.contextmanager
 def _output_dir_write_lock(output_dir: Path) -> Generator[None, None, None]:
     """Hold an exclusive cross-process write lock on output_dir.
 
     Uses fcntl.flock on POSIX. A no-op on platforms without fcntl (Windows).
     """
-    output_dir.parent.mkdir(parents=True, exist_ok=True)
-    lock_path = output_dir.parent / f".{output_dir.name}.translate.lock"
+    lock_path = _output_dir_lock_path(output_dir)
     if _fcntl is None:  # pragma: no cover
         yield
         return
     with lock_path.open("w") as lf:
         _fcntl.flock(lf, _fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            _fcntl.flock(lf, _fcntl.LOCK_UN)
+
+
+@contextlib.contextmanager
+def _output_dir_read_lock(output_dir: Path) -> Generator[None, None, None]:
+    """Hold a shared cross-process read lock on output_dir.
+
+    Concurrent drift checks can hold this lock together, but it blocks
+    while a writer holds the exclusive lock from `_output_dir_write_lock`,
+    so a drift check observes the output tree only before a write starts
+    or after it has fully landed (writers swap in the whole tree
+    atomically), never a partially updated mix of old and new files.
+    Uses fcntl.flock on POSIX. A no-op on platforms without fcntl (Windows).
+    """
+    lock_path = _output_dir_lock_path(output_dir)
+    if _fcntl is None:  # pragma: no cover
+        yield
+        return
+    with lock_path.open("w") as lf:
+        _fcntl.flock(lf, _fcntl.LOCK_SH)
         try:
             yield
         finally:
@@ -572,9 +650,6 @@ def _write_artifacts_batch(
                 tmp.replace(artifact.output_path)
                 tmp_paths[i] = None
                 replaced_outputs[i] = True
-        for backup in backup_paths:
-            if backup is not None:
-                backup.unlink(missing_ok=True)
     except BaseException:
         _rollback_artifacts_batch(
             artifacts=artifacts,
@@ -583,6 +658,13 @@ def _write_artifacts_batch(
             tmp_paths=tmp_paths,
         )
         raise
+
+    # Cleanup happens after commit. Once a backup has been removed, even
+    # an interruption must not trigger rollback using incomplete backups.
+    for backup in backup_paths:
+        if backup is not None:
+            with contextlib.suppress(OSError):
+                backup.unlink(missing_ok=True)
 
 
 def _artifact_mode_has_drift(artifact: GeneratedArtifact) -> bool:

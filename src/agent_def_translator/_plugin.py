@@ -13,12 +13,14 @@ from agent_def_translator._common import (
     GeneratedArtifact,
     Target,
     _artifact_has_drift,
+    _check_generated_artifact_count,
     _is_json_value,
     _is_string_list,
     _iter_bundle_files,
     _load_schema_version,
     _load_target_configs,
     _load_toml,
+    _output_dir_read_lock,
     _resolve_relative_path,
     _write_artifacts_batch,
     coerce_targets,
@@ -278,6 +280,10 @@ def generate_plugins(
                     ),
                 )
             artifacts.extend(target_artifacts)
+            _check_generated_artifact_count(
+                len(artifacts),
+                definitions_dir=definitions_dir,
+            )
     if write:
         _write_artifacts_batch(artifacts, output_dir=output_dir)
     return artifacts
@@ -295,11 +301,12 @@ def check_plugin_drift(
         targets=targets,
         write=False,
     )
-    return [
-        artifact.output_path
-        for artifact in artifacts
-        if _artifact_has_drift(artifact)
-    ]
+    with _output_dir_read_lock(output_dir):
+        return [
+            artifact.output_path
+            for artifact in artifacts
+            if _artifact_has_drift(artifact)
+        ]
 
 
 def plugin_root_path(
