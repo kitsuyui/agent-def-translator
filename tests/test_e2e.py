@@ -1,5 +1,6 @@
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -42,7 +43,9 @@ def test_build_without_git_metadata_fails_before_publish(
     assert uv is not None
 
     result = subprocess.run(  # noqa: S603
-        (uv, "build"),
+        # Use the locked build backend so a dependency download failure
+        # cannot masquerade as missing version metadata.
+        (uv, "build", "--no-build-isolation", "--python", sys.executable),
         cwd=repo_copy,
         check=False,
         capture_output=True,
@@ -50,7 +53,10 @@ def test_build_without_git_metadata_fails_before_publish(
     )
 
     assert result.returncode != 0
-    assert "unable to detect version" in result.stderr
+    assert "LookupError" in result.stderr
+    assert "version" in result.stderr.lower()
+    assert not list((repo_copy / "dist").glob("*.whl"))
+    assert not list((repo_copy / "dist").glob("*.tar.gz"))
     assert "fallback_version" not in (repo_copy / "pyproject.toml").read_text(
         encoding="utf-8",
     )

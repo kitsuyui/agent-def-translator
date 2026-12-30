@@ -650,9 +650,6 @@ def _write_artifacts_batch(
                 tmp.replace(artifact.output_path)
                 tmp_paths[i] = None
                 replaced_outputs[i] = True
-        for backup in backup_paths:
-            if backup is not None:
-                backup.unlink(missing_ok=True)
     except BaseException:
         _rollback_artifacts_batch(
             artifacts=artifacts,
@@ -661,6 +658,13 @@ def _write_artifacts_batch(
             tmp_paths=tmp_paths,
         )
         raise
+
+    # Cleanup happens after commit. Once a backup has been removed, even
+    # an interruption must not trigger rollback using incomplete backups.
+    for backup in backup_paths:
+        if backup is not None:
+            with contextlib.suppress(OSError):
+                backup.unlink(missing_ok=True)
 
 
 def _artifact_mode_has_drift(artifact: GeneratedArtifact) -> bool:
