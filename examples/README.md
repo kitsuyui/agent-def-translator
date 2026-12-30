@@ -22,15 +22,15 @@ outputs (produced by running the CLI), organized as follows:
 
 | Directory | Produced by |
 | --- | --- |
-| `skills/` | `skill translate --definitions-dir skill-definitions --output-dir skills` |
+| `skills/claude/skills/` | `skill translate --definitions-dir skill-definitions --output-dir skills --target claude` |
 
 The generated directories are checked in as small reference artifacts so readers
-can see what the CLI produces without running it locally.
+can see what the CLI produces without running it locally. Only the Claude target
+is checked in here to keep the example small; the same command without `--target`
+also writes Codex and Copilot projections under `skills/<target>/skills/`.
 
-Only `skills/` is checked in. The other definition directories also produce
-output, but it is not checked in. Run the commands below to generate it; each
-writes target-specific files under `<output-dir>/<target>/...`, where `<target>`
-is `claude`, `codex`, or `copilot`:
+The other examples can be generated locally. Run these commands from the
+`examples/` directory. The generated files stay under `generated/`.
 
 | Definition directory | Command | Generated paths (relative to `--output-dir`) |
 | --- | --- | --- |
@@ -38,6 +38,6 @@ is `claude`, `codex`, or `copilot`:
 | `mcp/` | `mcp translate --definitions-dir mcp --output-dir generated` | `claude/mcp/openai-docs.json`, `codex/mcp/openai-docs.toml`, `copilot/mcp/openai-docs.json` |
 | `plugin-definitions/` | `plugin translate --definitions-dir plugin-definitions --output-dir generated` | `claude/plugins/hello-bundle/`, `codex/plugins/hello-bundle/`, `copilot/plugins/hello-bundle/` (each with its plugin manifest), and `codex/marketplace.json` |
 
-Plugin bundles collect the subagent, skill, and MCP outputs that were generated into the same
-`--output-dir`, so run the `agents/`, `skill-definitions/`, and `mcp/`
-translations first.
+Before translating the plugin, run the subagent and MCP commands above and
+`skill translate --definitions-dir skill-definitions --output-dir generated`
+so the plugin can collect all three resources from the same directory.
